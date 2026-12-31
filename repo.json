@@ -1,0 +1,16 @@
+{
+ "name": "ClearFolders",
+ "description": "Independent folder background controls for JinSB.",
+ "packages": [
+  {
+   "id": "be.kobe.clearfolders",
+   "name": "ClearFolders",
+   "version": "0.1.0",
+   "author": "Kobe",
+   "description": "Hide the glass background of closed and open SpringBoard folders independently.",
+   "section": "Home Screen",
+   "file": "packages/be.kobe.clearfolders-0.1.0.json",
+   "sha256": "8970b318d2da32f70c7da5cfba0fa5e5314b1a70a1842f618e2fe79ea8273393"
+  }
+ ]
+}
