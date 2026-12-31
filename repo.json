@@ -5,12 +5,12 @@
   {
    "id": "be.kobe.clearfolders",
    "name": "ClearFolders",
-   "version": "0.1.6",
+   "version": "0.1.7",
    "author": "Kobe",
    "description": "Hide the glass background of closed and open SpringBoard folders independently.",
    "section": "Home Screen",
-   "file": "packages/be.kobe.clearfolders-0.1.6.json",
-   "sha256": "725b53e38742a3917c9a3ad4af6471f12918780062659e80467a3f9a81fb7f66"
+   "file": "packages/be.kobe.clearfolders-0.1.7.json",
+   "sha256": "1b8060390324dae24802e4e67e0fa08971252b78a141e289041e644d8d90d420"
   }
  ]
 }
