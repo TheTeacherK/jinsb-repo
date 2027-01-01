@@ -5,11 +5,11 @@
     {
       "id": "be.kobe.clearfolders.cyanide",
       "name": "ClearFolders",
-      "description": "Hide open and closed folder backgrounds independently and resize Home Screen folder previews. Experimental Cyanide port.",
-      "version": "0.1.1",
+      "description": "Hide open and closed folder backgrounds independently and resize Home Screen folder previews. Pauses during Home Screen editing; optional one-time mode.",
+      "version": "0.1.2",
       "symbol": "folder",
       "author": "Kobe",
-      "scriptURL": "https://theteacherk.github.io/jinsb-repo/cyanide/ClearFolders-Cyanide-0.1.1.js"
+      "scriptURL": "https://theteacherk.github.io/jinsb-repo/cyanide/ClearFolders-Cyanide-0.1.2.js"
     }
   ]
 }
