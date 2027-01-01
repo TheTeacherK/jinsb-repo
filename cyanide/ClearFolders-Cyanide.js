@@ -1,0 +1,311 @@
+// ClearFolders for Cyanide / QuickLoader — 0.1.0, by Kobe
+// @param: switch | hideClosed | Hide closed folder background | true
+// @param: switch | hideOpen | Hide open folder background | true
+// @param: slider | folderSize | Home Screen folder size (%) | 100 | 60-140
+//
+// Uses Cyanide's documented JS bridge only. No native hooks, offsets, or
+// modification of the runner. Changes are in-memory and reversible by respring.
+(function () {
+  'use strict';
+  var TAG = '[ClearFolders-Cyanide] ';
+  var known = Object.create(null), logged = Object.create(null);
+  var hiddenByUs = new Map(), glassByUs = new Set(), scaledByUs = new Map();
+  var closedImages = ['SBFolderIconImageView', 'SBHFolderIconImageView'];
+  var closedBackgrounds = ['SBFolderIconBackgroundView', 'SBHFolderIconBackgroundView'];
+  var openBackgrounds = ['SBFolderBackgroundView', 'SBHFolderBackgroundView'];
+  var openContainers = ['SBFloatyFolderView', 'SBHFloatyFolderView', 'SBFolderView'];
+  var rootLists = ['SBRootIconListView', 'SBHRootIconListView'];
+  var miniGrids = ['_SBIconGridLiveWrapperView', '_SBIconGridWrapperView',
+    'SBIconGridView', 'SBHIconGridView', 'SBHIconLayerView', 'SBFolderIconListView'];
+  var clipClass = ['SBFloatyFolderBackgroundClipView', 'SBHFloatyFolderBackgroundClipView'];
+  var excluded = ['SBDockView', 'SBDockIconListView', 'SBHAppLibraryView', 'SBAppLibraryView',
+    'SBHLibraryCategoryView', 'SBHSearchController', 'SBHSearchView', 'SBFolderIconListView'];
+  var warning = false;
+  function once(key, msg) { if (!logged[key]) { logged[key] = true; log(TAG + msg); } }
+  function ptr(v) {
+    if (v === null || v === undefined || v === false) return '';
+    var s = String(v).toLowerCase();
+    if (/^0x[0-9a-f]+$/.test(s)) return s.replace(/^0x0+/, '0x') === '0x' ? '' : s.replace(/^0x0+/, '0x');
+    return /^\d+$/.test(s) && Number(s) > 0 ? s : '';
+  }
+  function truth(v) {
+    if (typeof v === 'boolean') return v;
+    if (typeof v === 'number') return v !== 0;
+    return !!ptr(v) || v === 'true';
+  }
+  function cls(name) {
+    if (known[name] === undefined) known[name] = ptr(r_class(name));
+    return known[name];
+  }
+  function responds(obj, sel) { return !!obj && truth(r_responds(obj, sel)); }
+  // All UIKit and CALayer operations, including getters, use the main thread.
+  function send(obj, sel, a, b) { return r_msg2_main(obj, sel, a === undefined ? 0 : a, b === undefined ? 0 : b, 0, 0); }
+  function get(obj, sel) { return responds(obj, sel) ? ptr(send(obj, sel)) : ''; }
+  function first(obj, selectors) {
+    for (var i = 0; i < selectors.length; i++) { var v = get(obj, selectors[i]); if (v) return v; }
+    return '';
+  }
+  function type(obj) { return get(obj, 'class'); }
+  function exact(t, names) { return names.some(function (n) { return !!t && cls(n) === t; }); }
+  function kind(obj, name) {
+    var c = cls(name);
+    return !!c && responds(obj, 'isKindOfClass:') && truth(send(obj, 'isKindOfClass:', c));
+  }
+  function count(array) {
+    if (!responds(array, 'count')) return -1;
+    var n = Number(send(array, 'count'));
+    return Number.isInteger(n) && n >= 0 && n <= 2000 ? n : -1;
+  }
+  function children(view, cap) {
+    var a = get(view, 'subviews'), n = count(a), out = [];
+    if (!a || n < 0 || !responds(a, 'objectAtIndex:')) return null;
+    if (n > cap) return null;
+    for (var i = 0; i < n; i++) {
+      var child = ptr(send(a, 'objectAtIndex:', i));
+      if (child) out.push(child);
+    }
+    return out;
+  }
+  function bool(obj, sel) { return responds(obj, sel) && truth(send(obj, sel)); }
+  function isGrid(t) { return exact(t, miniGrids); }
+  // A bounded inspection must positively rule out icon content. An unknown
+  // or oversized subtree is never hidden.
+  function contentFree(view) {
+    var q = [{v:view,d:0}], visited = new Set();
+    while (q.length) {
+      var item = q.shift(), v = item.v;
+      if (visited.has(v)) continue;
+      if (visited.size >= 24) return false;
+      visited.add(v);
+      var t = type(v);
+      if (!t || isGrid(t) || exact(t, closedImages.concat(openContainers, clipClass, rootLists)) ||
+          kind(v, 'SBIconView') || kind(v, 'SBIconImageView') || kind(v, 'SBIconListView')) return false;
+      var ch = children(v, 20);
+      if (ch === null || (item.d >= 3 && ch.length)) return false;
+      ch.forEach(function (c) { q.push({v:c,d:item.d+1}); });
+    }
+    return true;
+  }
+  function hasGrid(view) {
+    var q = [{v:view,d:0}], seen = new Set();
+    while (q.length && seen.size < 20) {
+      var item = q.shift();
+      if (seen.has(item.v)) continue;
+      seen.add(item.v);
+      if (isGrid(type(item.v))) return true;
+      if (item.d < 3) (children(item.v, 20) || []).forEach(function (c) { q.push({v:c,d:item.d+1}); });
+    }
+    return false;
+  }
+  function changeBackground(v, group, hide) {
+    if (!v || !responds(v, 'isHidden') || !responds(v, 'setHidden:')) return;
+    if (!contentFree(v)) return;
+    var key = group + ':' + v;
+    var before = bool(v, 'isHidden');
+    if (hide && !before) {
+      send(v, 'setHidden:', 1);
+      if (bool(v, 'isHidden')) { hiddenByUs.set(key, true); once(group + 'hidden', group + ' folder background hidden'); }
+    } else if (!hide && hiddenByUs.has(key)) {
+      if (before) send(v, 'setHidden:', 0);
+      hiddenByUs.delete(key);
+    }
+  }
+  function removeGlass(v, folder, hide) {
+    if (!hide || !bool(v, 'sbh_hasGlass') || !responds(v, 'sbh_removeGlass')) return;
+    send(v, 'sbh_removeGlass');
+    if (!bool(v, 'sbh_hasGlass')) { glassByUs.add(folder); once('glass', 'Closed folder glass removed'); }
+  }
+  function closed(folder, hide) {
+    var ch = children(folder, 40);
+    if (!ch) return;
+    var effect = get(folder, 'effectView');
+    // Match the exact background getter and a separate verified mini-grid.
+    var verifiedEffect = effect && ch.indexOf(effect) >= 0 && exact(type(effect), ['UIView']) &&
+      ch.some(function (c) { return c !== effect && hasGrid(c); }) && contentFree(effect);
+    if (verifiedEffect) changeBackground(effect, 'Closed', hide);
+    ch.forEach(function (c) {
+      var t = type(c);
+      if (exact(t, closedBackgrounds)) changeBackground(c, 'Closed', hide);
+      else if (hide && c !== effect && exact(t, ['UIView']) && contentFree(c) &&
+          ch.some(function (s) { return s !== c && hasGrid(s); })) removeGlass(c, folder, hide);
+    });
+    var explicit = get(folder, 'backgroundView');
+    if (explicit && ch.indexOf(explicit) >= 0 && exact(type(explicit), closedBackgrounds)) changeBackground(explicit, 'Closed', hide);
+    if (hide) {
+      // The exact icon-image class owns this private glass helper.
+      // No generic icon or containing view is hidden.
+      if (!(verifiedEffect && bool(effect, 'sbh_hasGlass'))) removeGlass(folder, folder, hide);
+    } else if (glassByUs.has(folder)) {
+      if (!bool(folder, 'sbh_hasGlass') && responds(folder, 'applyGlass')) send(folder, 'applyGlass');
+      glassByUs.delete(folder);
+    }
+  }
+  function opened(root, hide) {
+    // Scope traversal to the actively opened folder. Never hide its clip,
+    // grid, title, icons, or other SpringBoard UI.
+    if (!root || !exact(type(root), openContainers.concat(clipClass, openBackgrounds))) return;
+    var q = [{v:root,d:0}], seen = new Set();
+    while (q.length && seen.size < 80) {
+      var item = q.shift(), v = item.v, t = type(v);
+      if (seen.has(v)) continue; seen.add(v);
+      if (exact(t, openBackgrounds)) { changeBackground(v, 'Open', hide); continue; }
+      if (isGrid(t) || exact(t, closedImages) || kind(v, 'SBIconView') || kind(v, 'SBIconListView')) continue;
+      var part = get(v, 'backgroundView');
+      if (part && exact(type(part), openBackgrounds)) changeBackground(part, 'Open', hide);
+      if (item.d < 5) (children(v, 40) || []).forEach(function (c) { q.push({v:c,d:item.d+1}); });
+    }
+  }
+  // CALayer's numeric KVC field avoids passing a CGAffineTransform or
+  // floating-point register arguments across the integer/pointer bridge.
+  function ownedString(text) { return ptr(r_nsstr(text)); }
+  function release(obj) { if (responds(obj, 'release')) send(obj, 'release'); }
+  function number(text, temporaries) {
+    var str = ownedString(text);
+    if (!str) return '';
+    temporaries.push(str);
+    var c = cls('NSDecimalNumber');
+    var n = responds(c, 'decimalNumberWithString:') ? ptr(send(c, 'decimalNumberWithString:', str)) : '';
+    if (!n || !responds(n, 'retain')) return '';
+    send(n, 'retain'); temporaries.push(n);
+    return n;
+  }
+  function closeTo(n, factor, ctx) {
+    if (!n || !responds(n, 'compare:')) return false;
+    var k = String(factor), bounds = ctx.bounds[k];
+    if (!bounds) {
+      bounds = [number((factor - 0.0005).toFixed(5), ctx.tmp),
+                number((factor + 0.0005).toFixed(5), ctx.tmp)];
+      ctx.bounds[k] = bounds;
+    }
+    if (!bounds[0] || !bounds[1]) return false;
+    var a = String(send(n, 'compare:', bounds[0])).toLowerCase();
+    var b = String(send(n, 'compare:', bounds[1])).toLowerCase();
+    var below = a === '-1' || /^0x[f]+$/.test(a) || a === '18446744073709551615';
+    var above = b === '1' || /^0x0*1$/.test(b);
+    // Only accept documented NSComparisonResult values, not unknown returns.
+    var valid = function (x) { return x === '-1' || x === '0' || x === '1' ||
+      /^0x(?:0+|0*1|f+)$/.test(x) || x === '18446744073709551615'; };
+    return valid(a) && valid(b) && !below && !above;
+  }
+  function scale(folder, factor, ctx, transition) {
+    var old = scaledByUs.get(folder);
+    if (!old && factor === 1) return;
+    if (bool(folder, 'isAnimating') || bool(folder, 'isAnimatingIconImageInfoChange')) return;
+    var layer = get(folder, 'layer');
+    if (!layer || !responds(layer, 'valueForKeyPath:') || !responds(layer, 'setValue:forKeyPath:')) return;
+    // Leave active animations alone, including open/close transition layers.
+    var keys = get(layer, 'animationKeys');
+    if (keys && count(keys) !== 0) return;
+    if (!ctx.key) { ctx.key = ownedString('transform.scale'); if (ctx.key) ctx.tmp.push(ctx.key); }
+    if (!ctx.key) return;
+    var val = ptr(send(layer, 'valueForKeyPath:', ctx.key));
+    if (old && old.layer !== layer) { scaledByUs.delete(folder); old = null; }
+    var ours = old && closeTo(val, old.factor, ctx);
+    if (transition) factor = 1;
+    if (factor === 1) {
+      if (ours) {
+        var one = number('1', ctx.tmp);
+        if (one) send(layer, 'setValue:forKeyPath:', one, ctx.key);
+      }
+      scaledByUs.delete(folder);
+      return;
+    }
+    // Never overwrite an unknown existing scale (another layout tweak).
+    if (!ours && !closeTo(val, 1, ctx)) {
+      scaledByUs.delete(folder);
+      once('external-scale', 'Skipped a folder with an existing non-standard scale');
+      return;
+    }
+    if (ours && Math.abs(old.factor - factor) < 0.0001) return;
+    var desired = ctx.desired[String(factor)] || (ctx.desired[String(factor)] = number(String(factor), ctx.tmp));
+    if (!desired) return;
+    send(layer, 'setValue:forKeyPath:', desired, ctx.key);
+    var result = ptr(send(layer, 'valueForKeyPath:', ctx.key));
+    if (closeTo(result, factor, ctx)) {
+      scaledByUs.set(folder, {layer:layer, factor:factor});
+      once('scaled', 'Applied Home Screen folder size: ' + Math.round(factor * 100) + '%');
+    } else once('scale-failed', 'Folder scaling did not verify; existing layout left alone');
+  }
+  function findFolders(root) {
+    var q = [{v:root,d:0}], seen = new Set(), found = new Set();
+    while (q.length && seen.size < 180) {
+      var item = q.shift(), v = item.v;
+      if (!v || seen.has(v)) continue;
+      seen.add(v);
+      var t = type(v);
+      if (exact(t, closedImages)) { found.add(v); continue; }
+      if (exact(t, excluded.concat(openContainers,clipClass)) || isGrid(t)) continue;
+      if (kind(v, 'SBIconView')) {
+        var iv = first(v, ['iconImageView', '_iconImageView']);
+        if (iv && exact(type(iv), closedImages)) found.add(iv);
+        // Do not inspect ordinary app icon subtrees.
+        if (iv) continue;
+        (children(v, 16) || []).forEach(function(c) { if (exact(type(c), closedImages)) found.add(c); });
+        continue;
+      }
+      if (kind(v, 'SBIconImageView')) continue;
+      if (item.d < 6) (children(v, 80) || []).forEach(function (c) { q.push({v:c,d:item.d+1}); });
+    }
+    return Array.from(found);
+  }
+  function findOpenInContent(content) {
+    var q = [{v:content,d:0}], seen = new Set();
+    while (q.length && seen.size < 90) {
+      var item = q.shift(), v = item.v;
+      if (!v || seen.has(v)) continue;
+      seen.add(v);
+      var t = type(v);
+      if (exact(t, openContainers)) return v;
+      if (exact(t, rootLists.concat(excluded,closedImages)) || kind(v,'SBIconView') || kind(v,'SBIconListView')) continue;
+      if (item.d < 6) (children(v,40) || []).forEach(function(c) { q.push({v:c,d:item.d+1}); });
+    }
+    return '';
+  }
+  var running = false;
+  function tick() {
+    if (running) return;
+    running = true;
+    var ctx = {tmp:[], key:'', bounds:{}, desired:{}};
+    try {
+      var hideClosed = truth(r_pref_bool('hideClosed'));
+      var hideOpen = truth(r_pref_bool('hideOpen'));
+      var target = Number(r_pref_num('folderSize'));
+      var factor = Number.isFinite(target) && target > 0 ? Math.max(60, Math.min(140, Math.round(target / 5)*5)) / 100 : 1;
+      var c = cls('SBIconController'), ic = get(c, 'sharedInstance');
+      if (!ic) { once('controller', 'SpringBoard icon controller not found; no changes made'); return; }
+      var rc = first(ic, ['_rootFolderController','rootFolderController']);
+      var oc = first(ic, ['_openFolderController','openFolderController']);
+      if (!oc) { var cc = first(ic, ['_currentFolderController','currentFolderController']); if (cc && rc && cc !== rc) oc = cc; }
+      var openView = oc && oc !== rc ? first(oc, ['contentView','view']) : '';
+      if (!openView && (hideOpen || hiddenByUs.size)) openView = findOpenInContent(get(ic, 'contentView'));
+      if (openView) opened(openView, hideOpen);
+      // The controller's explicitly named current *root* list is the only
+      // source of closed folder icons. We never walk the dock or App Library.
+      var root = get(ic, 'currentRootIconList');
+      if (!root && rc) {
+        var candidate = first(rc, ['currentIconListView','currentIconList']);
+        if (candidate && exact(type(candidate),rootLists)) root = candidate;
+      }
+      if (!root || exact(type(root),excluded.concat(openContainers))) { once('root', 'Current Home Screen root list unavailable; skipped closed folders'); return; }
+      var folders = findFolders(root);
+      if (folders.length) once('found', 'Found ' + folders.length + ' folder preview(s) on current Home Screen page');
+      folders.forEach(function (folder) {
+        // If a folder is opening, do not rescale borrowed transition content.
+        closed(folder, hideClosed);
+        scale(folder, factor, ctx, !!openView);
+      });
+    } catch (e) {
+      once('error', 'Stopped the current scan safely: ' + String(e));
+      warning = true;
+    } finally {
+      for (var i=ctx.tmp.length-1;i>=0;i--) { try { release(ctx.tmp[i]); } catch (_) {} }
+      running = false;
+      // A one-shot scheduled after the previous scan avoids overlapping
+      // RemoteCall requests. Shorter intervals can overload SpringBoard.
+      setTimeout(tick, warning ? 5000 : 1500);
+      warning = false;
+    }
+  }
+  log(TAG + '0.1.0 started. Respring restores system appearance.');
+  tick();
+})();
